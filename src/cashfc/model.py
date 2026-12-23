@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 import statistics
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 from .data import Invoice
@@ -28,6 +28,7 @@ class DelayModel:
     customers: dict[str, CustomerStats]
     overall_median: float
     min_history: int = 3
+    history: dict[str, list[int]] = field(default_factory=dict)
 
     def delay_for(self, customer: str) -> tuple[float, str]:
         """Return (days late to assume, basis) for a customer."""
@@ -35,6 +36,22 @@ class DelayModel:
         if s is not None and s.paid_count >= self.min_history:
             return s.median_days_late, "customer median"
         return self.overall_median, "overall median"
+
+    def remaining_delay_for(self, customer: str, already_late: int) -> tuple[float, str]:
+        """Days late to assume for an invoice that is already this many days past due and still open.
+
+        An open invoice that has passed its usual pay date will not pay on that date.
+        Use the median of the past payments that came later than this, the customer's
+        own if there are enough of them, otherwise everyone's. If nothing in the
+        history was ever this late, assume one more week.
+        """
+        own = [d for d in self.history.get(customer, []) if d > already_late]
+        if len(own) >= self.min_history:
+            return statistics.median(own), "customer median of later payments"
+        everyone = [d for ds in self.history.values() for d in ds if d > already_late]
+        if everyone:
+            return statistics.median(everyone), "overall median of later payments"
+        return already_late + 7, "later than any past payment, one more week assumed"
 
 
 def learn(invoices: list[Invoice], min_history: int = 3) -> DelayModel:
@@ -50,7 +67,7 @@ def learn(invoices: list[Invoice], min_history: int = 3) -> DelayModel:
         c: CustomerStats(c, len(ds), statistics.fmean(ds), statistics.median(ds))
         for c, ds in sorted(by_cust.items())
     }
-    return DelayModel(stats, statistics.median(all_days), min_history)
+    return DelayModel(stats, statistics.median(all_days), min_history, {c: sorted(ds) for c, ds in by_cust.items()})
 
 
 @dataclass
@@ -66,14 +83,20 @@ def predict(model: DelayModel, open_invoices: list[Invoice], as_of: date) -> lis
     """Predict a pay date for each open invoice.
 
     The expected date is the due date plus the learned delay, rounded to whole
-    days. A date that falls before the as-of date is moved to the as-of date
-    and the invoice is marked overdue.
+    days. An invoice whose expected date is before the as-of date is marked
+    overdue: it is already later than usual. Its delay is then taken from the
+    past payments that came later than it already is (see remaining_delay_for),
+    so overdue invoices are spread over the coming weeks, not all put on the
+    as-of date.
     """
     preds = []
     for inv in open_invoices:
         days, basis = model.delay_for(inv.customer)
         expected = inv.due_date + timedelta(days=whole_days(days))
         overdue = expected < as_of
+        if overdue:
+            days, basis = model.remaining_delay_for(inv.customer, (as_of - inv.due_date).days)
+            expected = inv.due_date + timedelta(days=whole_days(days))
         preds.append(Prediction(inv, days, basis, max(expected, as_of), overdue))
     return preds
 

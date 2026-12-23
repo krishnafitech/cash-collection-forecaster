@@ -9,7 +9,7 @@ It does not connect to any system. It reads a CSV file you prepare, for example 
 - For each customer: number of paid invoices, mean and median days paid after the due date (negative means paid early)
 - For each open invoice: the expected pay date, which is the due date plus the customer's median delay
 - Customers with fewer than 3 paid invoices use the median of all paid invoices instead (change with `--min-history`)
-- Expected dates that fall before the as-of date are moved to the as-of date and marked overdue
+- An open invoice whose expected date is already before the as-of date is marked overdue. It will not pay on a date that has passed, so its delay is taken from the past payments that came later than it already is: the median of the customer's own later payments when there are at least 3 (the `--min-history` number), otherwise the median of everyone's later payments. If nothing in the history was ever that late, one more week is assumed. Version 0.1.0 put every overdue invoice on the as-of date, which loaded week 1 with cash that arrives over the following weeks.
 - A weekly cash-in forecast from the as-of date (13 weeks by default, then a "later" bucket)
 - A back-test: the last 20 percent of paid invoices by paid date are held out, the model is learned from the rest, and the mean absolute error in days is reported
 

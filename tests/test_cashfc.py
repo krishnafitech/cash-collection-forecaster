@@ -39,12 +39,35 @@ def test_no_paid_invoices_raises():
         learn([inv("A", "1", "2026-01-01")])
 
 
-def test_overdue_prediction_moves_to_as_of():
+def paid_after(cust, iid, due, days):
+    d = date.fromisoformat(due)
+    return Invoice(cust, iid, d, d, 100.0, date.fromordinal(d.toordinal() + days))
+
+
+def test_overdue_later_than_any_past_payment_gets_one_more_week():
     m = learn([inv("A", str(i), "2026-01-01", "2026-01-06") for i in range(3)])
     p = predict(m, [inv("A", "x", "2026-01-01")], date(2026, 6, 30))[0]
-    assert p.overdue and p.expected_date == date(2026, 6, 30)
+    assert p.overdue and p.expected_date == date(2026, 7, 7)
+    assert p.basis == "later than any past payment, one more week assumed"
     q = predict(m, [inv("A", "y", "2026-07-10")], date(2026, 6, 30))[0]
     assert not q.overdue and q.expected_date == date(2026, 7, 15)
+
+
+def test_overdue_uses_median_of_later_payments():
+    # Version 0.1.0 put this invoice on the as-of date, 2026-06-20.
+    m = learn([paid_after("A", str(i), "2026-01-01", d) for i, d in enumerate([5, 6, 7, 20, 30, 40])])
+    p = predict(m, [inv("A", "x", "2026-06-01")], date(2026, 6, 20))[0]
+    assert p.overdue and p.basis == "customer median of later payments"
+    assert p.days_late == 30 and p.expected_date == date(2026, 7, 1)
+
+
+def test_overdue_falls_back_to_everyone_when_customer_has_few_later_payments():
+    hist = [paid_after("A", f"a{i}", "2026-01-01", d) for i, d in enumerate([2, 3, 4, 25])]
+    hist += [paid_after("B", f"b{i}", "2026-01-01", d) for i, d in enumerate([10, 22, 28, 34])]
+    m = learn(hist)
+    p = predict(m, [inv("A", "x", "2026-06-01")], date(2026, 6, 21))[0]     # 20 days late
+    assert p.basis == "overall median of later payments"
+    assert p.days_late == 26.5 and p.expected_date == date(2026, 6, 28)     # median of 22, 25, 28, 34
 
 
 def test_weekly_rollup_buckets_and_later():
